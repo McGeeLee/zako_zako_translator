@@ -23,6 +23,7 @@ div[data-baseweb="textarea"], div[data-baseweb="select"] > div, div[data-testid=
   border:1px solid #f1deea !important;
   color:#221c2f !important;
 }
+div[data-baseweb="textarea"] div[data-baseweb="base-input"] { background:transparent !important; }
 div[data-baseweb="textarea"] textarea { background:transparent !important; color:#221c2f !important; }
 div[data-baseweb="textarea"] textarea::placeholder { color:#9b92a2 !important; }
 div[data-baseweb="select"] span, div[data-baseweb="select"] svg, div[data-testid="stCodeBlock"] code { color:#221c2f !important; fill:#221c2f !important; }
@@ -48,12 +49,17 @@ def convert(text, who, mode, power):
         return f"{prefix}{who}不会连这个都忘了吧♡ {pity}～{offer}，明天之前乖乖完成哦，听到了吗？"
     return f"{prefix}{body}也要人家提醒吗♡ {who}果然需要被照顾呢，{pity}～{offer}，嘻嘻～♡"
 
+def set_example(text):
+    st.session_state.source = text
+
+'''你这里写错了，重新改一下吧。'''
+
 if "source" not in st.session_state:
-    st.session_state.source = "你这里写错了，重新改一下吧。"
+    st.session_state.source = "先输入一句话嘛，笨蛋～"  
 if "result" not in st.session_state:
     st.session_state.result = "点击“开始转换”，让普通话变得有一点点欠揍～"
 
-st.markdown('<div class="hero"><div class="eyebrow">TONE LAB · 01</div><h1>雌小鬼转换器</h1><p>把平平无奇的话，调成“嗲声嗲气的假关怀”。轻轻嘲讽，甜甜收尾，拿捏刚刚好。</p><span class="pill">本地规则 · 无需联网</span></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero"><div class="eyebrow">TONE LAB · 01</div><h1>雌小鬼转换器</h1><p>把平平无奇的话，调成“嗲声嗲气的假关怀”。轻轻嘲讽，甜甜收尾，拿捏刚刚好。</div>', unsafe_allow_html=True)
 left, right = st.columns(2, gap="large")
 with left:
     st.markdown('<div class="panel-title">输入普通话</div>', unsafe_allow_html=True)
@@ -76,7 +82,5 @@ examples = ["你这里写错了，重新改一下吧。", "我今晚要加班做
 cols = st.columns(3)
 for col, example in zip(cols, examples):
     with col:
-        if st.button(example, use_container_width=True):
-            st.session_state.source = example
-            st.rerun()
+        st.button(example, use_container_width=True, on_click=set_example, args=(example,))
 st.caption("适合朋友间玩梗使用 · 记得尊重彼此边界")
