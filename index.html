@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>雌小鬼转换器</title>
+  <style>
+    :root { --ink:#221c2f; --muted:#756d80; --pink:#ff5e9a; --pink-soft:#fff0f6; --lilac:#7a65e8; --line:#eadfea; --paper:#fffafd; --shadow:0 20px 60px rgba(95,56,104,.12); }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); font-family:Inter,"PingFang SC","Microsoft YaHei",sans-serif; background:radial-gradient(circle at 20% 5%,#ffe6f1 0,transparent 26%),radial-gradient(circle at 95% 12%,#ebe4ff 0,transparent 28%),#fcf8fc; }
+    .page { max-width:1120px; margin:0 auto; padding:42px 24px 56px; }
+    header { display:flex; align-items:flex-start; justify-content:space-between; gap:24px; margin-bottom:34px; }
+    .eyebrow { color:var(--pink); font-weight:700; letter-spacing:.12em; font-size:12px; text-transform:uppercase; }
+    h1 { margin:8px 0 8px; font-size:clamp(30px,5vw,48px); letter-spacing:-.03em; }
+    .sub { margin:0; color:var(--muted); line-height:1.7; max-width:620px; }
+    .badge { background:#fff; border:1px solid var(--line); border-radius:999px; padding:10px 14px; color:var(--lilac); font-weight:600; white-space:nowrap; }
+    .workspace { display:grid; grid-template-columns:1.05fr .95fr; gap:20px; }
+    .panel { background:rgba(255,255,255,.86); border:1px solid rgba(234,223,234,.95); border-radius:24px; box-shadow:var(--shadow); padding:24px; }
+    .panel-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+    .panel h2 { margin:0; font-size:18px; }
+    .hint { color:var(--muted); font-size:12px; }
+    textarea { width:100%; min-height:220px; border:1px solid var(--line); border-radius:16px; padding:16px; resize:vertical; font:inherit; line-height:1.7; color:var(--ink); background:var(--paper); outline:none; transition:.2s; }
+    textarea:focus, select:focus { border-color:var(--pink); box-shadow:0 0 0 4px rgba(255,94,154,.12); }
+    .controls { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
+    label { display:block; color:var(--muted); font-size:13px; margin-bottom:7px; }
+    select { width:100%; border:1px solid var(--line); border-radius:12px; padding:11px 12px; background:#fff; color:var(--ink); font:inherit; outline:none; }
+    .range-row { display:flex; align-items:center; gap:10px; }
+    input[type=range] { accent-color:var(--pink); width:100%; }
+    .level { color:var(--pink); font-weight:700; min-width:28px; }
+    .actions { display:flex; gap:10px; margin-top:16px; }
+    button { border:0; border-radius:12px; padding:12px 17px; font:600 14px inherit; cursor:pointer; transition:transform .15s,box-shadow .15s,background .15s; }
+    button:hover { transform:translateY(-1px); }
+    .primary { color:#fff; background:linear-gradient(135deg,var(--pink),#ff8ab6); box-shadow:0 8px 18px rgba(255,94,154,.24); flex:1; }
+    .secondary { color:var(--lilac); background:#f3efff; }
+    .output { min-height:220px; padding:18px; border-radius:16px; background:linear-gradient(135deg,#fff4f9,#f7f3ff); border:1px solid #f1deea; line-height:1.85; font-size:16px; white-space:pre-wrap; }
+    .output.empty { color:#a49aab; display:flex; align-items:center; justify-content:center; text-align:center; font-size:14px; }
+    .output mark { background:#ffd5e6; color:inherit; border-radius:4px; padding:0 3px; }
+    .output-tools { display:flex; justify-content:space-between; align-items:center; margin-top:14px; }
+    .copy { color:var(--pink); background:var(--pink-soft); }
+    .toast { color:var(--muted); font-size:12px; min-height:18px; }
+    .samples { margin-top:20px; }
+    .sample-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+    .sample { text-align:left; border:1px solid var(--line); background:#fff; padding:14px; border-radius:14px; color:var(--ink); line-height:1.55; }
+    .sample small { display:block; color:var(--pink); margin-bottom:6px; font-weight:700; }
+    footer { text-align:center; color:#9b92a2; font-size:12px; margin-top:28px; }
+    @media (max-width:760px) { .page{padding:28px 16px 40px} header{display:block}.badge{display:inline-block;margin-top:16px}.workspace{grid-template-columns:1fr}.sample-grid{grid-template-columns:1fr}.panel{padding:18px} }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div><div class="eyebrow">TONE LAB · 01</div><h1>雌小鬼转换器</h1><p class="sub">把平平无奇的话，调成“嗲声嗲气的假关怀”。轻轻嘲讽，甜甜收尾，拿捏刚刚好。</p></div>
+      <div class="badge">本地规则 · 无需联网</div>
+    </header>
+    <section class="workspace">
+      <div class="panel">
+        <div class="panel-head"><h2>输入普通话</h2><span class="hint">试试一句完整的话</span></div>
+        <textarea id="source" placeholder="例如：你这里写错了，重新改一下吧。">你这里写错了，重新改一下吧。</textarea>
+        <div class="controls">
+          <div><label for="address">降维称呼</label><select id="address"><option value="杂鱼前辈">杂鱼前辈</option><option value="笨蛋哥哥">笨蛋哥哥</option><option value="废柴大叔">废柴大叔</option><option value="小笨蛋">小笨蛋</option></select></div>
+          <div><label for="style">语气风格</label><select id="style"><option value="甜蜜嘲讽">甜蜜嘲讽</option><option value="傲娇挑衅">傲娇挑衅</option><option value="温柔怜悯">温柔怜悯</option></select></div>
+        </div>
+        <div style="margin-top:15px"><label for="intensity">攻击浓度</label><div class="range-row"><input id="intensity" type="range" min="1" max="3" value="2"><span class="level" id="level">2/3</span></div></div>
+        <div class="actions"><button class="primary" id="convert">开始转换 ♡</button><button class="secondary" id="clear">清空</button></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>转换结果</h2><span class="hint">甜度与嘲讽的平衡</span></div>
+        <div id="output" class="output empty">点击“开始转换”，让普通话变得有一点点欠揍～</div>
+        <div class="output-tools"><span class="toast" id="toast"></span><button class="copy" id="copy">复制结果</button></div>
+      </div>
+    </section>
+    <section class="panel samples"><div class="panel-head"><h2>快速示例</h2><span class="hint">点击卡片直接填入</span></div><div class="sample-grid"><button class="sample" data-text="你这里写错了，重新改一下吧。"><small>指出错误</small>你这里写错了，重新改一下吧。</button><button class="sample" data-text="我今晚要加班做PPT，不能陪你吃饭了。"><small>拒绝邀约</small>我今晚要加班做PPT，不能陪你吃饭了。</button><button class="sample" data-text="这个任务明天之前记得完成。"><small>提醒任务</small>这个任务明天之前记得完成。</button></div></section>
+    <footer>适合朋友间玩梗使用 · 记得尊重彼此边界</footer>
+  </main>
+  <script>
+    const source = document.getElementById('source'); const output = document.getElementById('output'); const address = document.getElementById('address'); const style = document.getElementById('style'); const intensity = document.getElementById('intensity'); const level = document.getElementById('level'); const toast = document.getElementById('toast');
+    intensity.addEventListener('input', () => level.textContent = intensity.value + '/3');
+    function convert(text) {
+      const who = address.value, power = Number(intensity.value), mode = style.value;
+      const prefix = mode === '傲娇挑衅' ? '诶——？' : mode === '温柔怜悯' ? '哎呀呀～' : '不会吧不会吧？';
+      const weakness = power === 1 ? '这种小事' : power === 2 ? '连小学生都不会搞错的地方' : '这么简单的事情';
+      const pity = mode === '温柔怜悯' ? '好可怜哦' : power === 3 ? '果然还是不太行呢' : '真是不中用呢';
+      const offer = power === 1 ? '人家勉为其难提醒你一下' : power === 2 ? '本姑娘大发慈悲手把手教教你' : '本公主就勉为其难拯救一下你';
+      let body = text.trim().replace(/[。！？!?]+$/,'');
+      if (!body) return '';
+      if (/错|改|错误/.test(body)) return `${prefix}${weakness}也能搞错吗♡ ${who}的脑子是进水了吗？${pity}～要不要${offer}呀，嘻嘻～♡`;
+      if (/加班|不能|没空|拒绝|不行/.test(body)) return `${prefix}区区这点事情，${who}要忙到什么时候呀♡ 效率低得像生锈的机器呢～${pity}，要不要叫声公主大人，人家就大发慈悲陪你一下？`;
+      if (/记得|完成|截止|明天|任务/.test(body)) return `${prefix}${who}不会连这个都忘了吧♡ ${pity}～${offer}，明天之前乖乖完成哦，听到了吗？`;
+      return `${prefix}${body}也要人家提醒吗♡ ${who}果然需要被照顾呢，${pity}～${offer}，嘻嘻～♡`;
+    }
+    document.getElementById('convert').addEventListener('click', () => { const result = convert(source.value); if (!result) { output.textContent='先输入一句话嘛，笨蛋～'; output.classList.add('empty'); return; } output.classList.remove('empty'); output.textContent=result; toast.textContent='已生成一条语气'; });
+    document.getElementById('clear').addEventListener('click', () => { source.value=''; output.textContent='点击“开始转换”，让普通话变得有一点点欠揍～'; output.classList.add('empty'); toast.textContent=''; source.focus(); });
+    document.getElementById('copy').addEventListener('click', async () => { const text=output.classList.contains('empty')?'':output.textContent; if(!text) return; await navigator.clipboard.writeText(text); toast.textContent='已复制到剪贴板'; });
+    document.querySelectorAll('.sample').forEach(btn => btn.addEventListener('click', () => { source.value=btn.dataset.text; source.focus(); }));
+  </script>
+</body>
+</html>
