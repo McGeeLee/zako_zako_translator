@@ -55,7 +55,7 @@ def convert(text, who, mode, power):
 def set_example(text):
     st.session_state.source = text
 
-'''你这里写错了，重新改一下吧。'''
+# '''你这里写错了，重新改一下吧。'''
 
 if "source" not in st.session_state:
     st.session_state.source = "先输入一句话嘛，笨蛋～"  
