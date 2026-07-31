@@ -18,7 +18,16 @@ html, body, [class*="css"] { font-family: Nunito, "PingFang SC", "Microsoft YaHe
 .panel-title { font-weight:800; font-size:1.05rem; margin-bottom:.8rem; }
 .result { min-height:190px; background:linear-gradient(135deg,#fff4f9,#f7f3ff); border:1px solid #f1deea; border-radius:15px; padding:1rem; line-height:1.9; font-size:1.03rem; white-space:pre-wrap; }
 .empty { color:#a49aab; display:flex; align-items:center; justify-content:center; text-align:center; min-height:190px; }
+div[data-baseweb="textarea"], div[data-baseweb="select"] > div, div[data-testid="stCodeBlock"] pre, div.stButton > button {
+  background:linear-gradient(135deg,#fff4f9,#f7f3ff) !important;
+  border:1px solid #f1deea !important;
+  color:#221c2f !important;
+}
+div[data-baseweb="textarea"] textarea { background:transparent !important; color:#221c2f !important; }
+div[data-baseweb="textarea"] textarea::placeholder { color:#9b92a2 !important; }
+div[data-baseweb="select"] span, div[data-baseweb="select"] svg, div[data-testid="stCodeBlock"] code { color:#221c2f !important; fill:#221c2f !important; }
 div.stButton > button { border-radius:12px; font-weight:700; }
+div.stButton > button[kind="primary"] { background:#ff5e9a !important; border-color:#ff5e9a !important; color:#fff !important; }
 .sample { color:var(--pink); font-size:.88rem; padding-top:.25rem; }
 </style>
 """, unsafe_allow_html=True)
