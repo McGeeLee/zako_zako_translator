@@ -1,10 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 
-const API_VERSION = "1.2.0";
+const API_VERSION = "1.3.0";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEFAULT_MODEL = "deepseek-v4-flash";
 const OPENAI_MODEL_ALIAS = "zako-zako-translator";
-const DAILY_REQUEST_LIMIT = 30;
 const QUOTA_STORAGE_GRACE_MS = 5 * 60 * 1_000;
 const SUPPORTED_MODELS = new Set(["deepseek-v4-flash", "deepseek-v4-pro"]);
 const MAX_REQUEST_BYTES = 16 * 1024;
@@ -111,9 +110,12 @@ type GenerationOptions = {
 
 type DailyQuotaState = {
   allowed: boolean;
-  limit: number;
-  remaining: number;
+  blockedBy: "ip" | "service" | null;
+  ipLimit: number;
+  ipRemaining: number;
   resetAt: number;
+  serviceLimit: number;
+  serviceRemaining: number;
 };
 
 type CorsDecision =
@@ -143,27 +145,70 @@ class ApiError extends Error {
 }
 
 export class DailyRateLimiter extends DurableObject<Env> {
-  async consume(resetAt: number): Promise<DailyQuotaState> {
+  async consume(
+    clientAddress: string,
+    resetAt: number,
+    ipLimit: number,
+    serviceLimit: number,
+  ): Promise<DailyQuotaState> {
+    if (
+      !Number.isSafeInteger(ipLimit) ||
+      ipLimit <= 0 ||
+      !Number.isSafeInteger(serviceLimit) ||
+      serviceLimit <= 0
+    ) {
+      throw new Error("Daily quota limits must be positive safe integers.");
+    }
+
+    const ipKey = `ip:${clientAddress}`;
     const decision = await this.ctx.storage.transaction(async (transaction) => {
-      const current = (await transaction.get<number>("count")) ?? 0;
-      if (current >= DAILY_REQUEST_LIMIT) {
-        return { allowed: false, count: current };
+      const counts = await transaction.get<number>(["service", ipKey]);
+      const serviceCount = counts.get("service") ?? 0;
+      const ipCount = counts.get(ipKey) ?? 0;
+
+      if (serviceCount >= serviceLimit) {
+        return {
+          allowed: false,
+          blockedBy: "service" as const,
+          ipCount,
+          serviceCount,
+        };
+      }
+      if (ipCount >= ipLimit) {
+        return {
+          allowed: false,
+          blockedBy: "ip" as const,
+          ipCount,
+          serviceCount,
+        };
       }
 
-      const count = current + 1;
-      await transaction.put("count", count);
-      return { allowed: true, count };
+      const nextIpCount = ipCount + 1;
+      const nextServiceCount = serviceCount + 1;
+      await transaction.put({
+        service: nextServiceCount,
+        [ipKey]: nextIpCount,
+      });
+      return {
+        allowed: true,
+        blockedBy: null,
+        ipCount: nextIpCount,
+        serviceCount: nextServiceCount,
+      };
     });
 
-    if (decision.allowed && decision.count === 1) {
+    if (decision.allowed && decision.serviceCount === 1) {
       await this.ctx.storage.setAlarm(resetAt + QUOTA_STORAGE_GRACE_MS);
     }
 
     return {
       allowed: decision.allowed,
-      limit: DAILY_REQUEST_LIMIT,
-      remaining: Math.max(0, DAILY_REQUEST_LIMIT - decision.count),
+      blockedBy: decision.blockedBy,
+      ipLimit,
+      ipRemaining: Math.max(0, ipLimit - decision.ipCount),
       resetAt,
+      serviceLimit,
+      serviceRemaining: Math.max(0, serviceLimit - decision.serviceCount),
     };
   }
 
@@ -210,7 +255,7 @@ function makeHeaders(
     headers.set("Access-Control-Allow-Origin", corsOrigin);
     headers.set(
       "Access-Control-Expose-Headers",
-      "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Request-Id",
+      "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Service-Limit, X-RateLimit-Service-Remaining, X-Request-Id",
     );
     if (corsOrigin !== "*") {
       headers.append("Vary", "Origin");
@@ -233,9 +278,11 @@ function makeSseHeaders(
 
 function quotaHeaders(quota: DailyQuotaState): HeadersInit {
   return {
-    "X-RateLimit-Limit": String(quota.limit),
-    "X-RateLimit-Remaining": String(quota.remaining),
+    "X-RateLimit-Limit": String(quota.ipLimit),
+    "X-RateLimit-Remaining": String(quota.ipRemaining),
     "X-RateLimit-Reset": String(Math.floor(quota.resetAt / 1_000)),
+    "X-RateLimit-Service-Limit": String(quota.serviceLimit),
+    "X-RateLimit-Service-Remaining": String(quota.serviceRemaining),
   };
 }
 
@@ -766,21 +813,50 @@ function getUtcQuotaWindow(now: number): {
   };
 }
 
+function parseDailyLimit(value: string, bindingName: string): number {
+  const normalized = value.trim();
+  if (!/^[1-9]\d*$/.test(normalized)) {
+    throw new ApiError(
+      503,
+      "INVALID_RATE_LIMIT_CONFIGURATION",
+      `${bindingName} 必须配置为正整数。`,
+    );
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new ApiError(
+      503,
+      "INVALID_RATE_LIMIT_CONFIGURATION",
+      `${bindingName} 超出安全整数范围。`,
+    );
+  }
+  return parsed;
+}
+
 async function enforceRateLimit(
   request: Request,
   env: Env,
   requestId: string,
 ): Promise<DailyQuotaState> {
   const clientAddress = request.headers.get("CF-Connecting-IP") ?? "unknown-client";
+  const ipLimit = parseDailyLimit(env.DAILY_IP_LIMIT, "DAILY_IP_LIMIT");
+  const serviceLimit = parseDailyLimit(
+    env.DAILY_SERVICE_LIMIT,
+    "DAILY_SERVICE_LIMIT",
+  );
   const now = Date.now();
   const { day, resetAt } = getUtcQuotaWindow(now);
 
   let quota: DailyQuotaState;
   try {
-    const limiter = env.DAILY_RATE_LIMITER.getByName(
-      `translate:${day}:${clientAddress}`,
+    const limiter = env.DAILY_RATE_LIMITER.getByName(`translate:${day}`);
+    quota = await limiter.consume(
+      clientAddress,
+      resetAt,
+      ipLimit,
+      serviceLimit,
     );
-    quota = await limiter.consume(resetAt);
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -805,7 +881,9 @@ async function enforceRateLimit(
     throw new ApiError(
       429,
       "DAILY_RATE_LIMITED",
-      `该 IP 今日的 ${DAILY_REQUEST_LIMIT} 次调用额度已用完，请在 UTC 00:00 后重试。`,
+      quota.blockedBy === "service"
+        ? `今日服务总调用额度 ${quota.serviceLimit} 次已用完，请在 UTC 00:00 后重试。`
+        : `该 IP 今日的 ${quota.ipLimit} 次调用额度已用完，请在 UTC 00:00 后重试。`,
       null,
       headers,
     );

@@ -1,5 +1,5 @@
 import { exports } from "cloudflare:workers";
-import { env } from "cloudflare:test";
+import { env, runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 async function callWorker(
@@ -23,7 +23,7 @@ describe("zako-zako translator Worker", () => {
       ok: true,
       configured: true,
       model: "deepseek-v4-flash",
-      version: "1.2.0",
+      version: "1.3.0",
     });
   });
 
@@ -41,7 +41,7 @@ describe("zako-zako translator Worker", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("enforces one shared daily quota of 30 requests per IP", async () => {
+  it("enforces the environment-configured daily quota per IP", async () => {
     const now = Date.now();
     const date = new Date(now);
     const day = date.toISOString().slice(0, 10);
@@ -52,18 +52,26 @@ describe("zako-zako translator Worker", () => {
     );
     const clientAddress = "198.51.100.30";
     const limiter = env.DAILY_RATE_LIMITER.getByName(
-      `translate:${day}:${clientAddress}`,
+      `translate:${day}`,
     );
 
     const decisions = await Promise.all(
-      Array.from({ length: 31 }, () => limiter.consume(resetAt)),
+      Array.from({ length: 31 }, () =>
+        limiter.consume(clientAddress, resetAt, 30, 300),
+      ),
     );
     expect(decisions.filter((decision) => decision.allowed)).toHaveLength(30);
     expect(decisions.filter((decision) => !decision.allowed)).toHaveLength(1);
-    expect(decisions.every((decision) => decision.limit === 30)).toBe(true);
+    expect(decisions.every((decision) => decision.ipLimit === 30)).toBe(true);
+    expect(decisions.every((decision) => decision.serviceLimit === 300)).toBe(
+      true,
+    );
     expect(
-      decisions.filter((decision) => !decision.allowed)[0]?.remaining,
+      decisions.filter((decision) => !decision.allowed)[0]?.ipRemaining,
     ).toBe(0);
+    expect(
+      decisions.filter((decision) => !decision.allowed)[0]?.blockedBy,
+    ).toBe("ip");
 
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const translateResponse = await callWorker("/v1/translate", {
@@ -79,6 +87,12 @@ describe("zako-zako translator Worker", () => {
     expect(translateResponse.status).toBe(429);
     expect(translateResponse.headers.get("X-RateLimit-Limit")).toBe("30");
     expect(translateResponse.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(
+      translateResponse.headers.get("X-RateLimit-Service-Limit"),
+    ).toBe("300");
+    expect(
+      translateResponse.headers.get("X-RateLimit-Service-Remaining"),
+    ).toBe("270");
     expect(translateResponse.headers.get("X-RateLimit-Reset")).toBe(
       String(Math.floor(resetAt / 1_000)),
     );
@@ -110,6 +124,28 @@ describe("zako-zako translator Worker", () => {
       },
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(await runDurableObjectAlarm(limiter)).toBe(true);
+  });
+
+  it("atomically enforces the environment-configured daily service quota", async () => {
+    const resetAt = Date.now() + 60_000;
+    const limiter = env.DAILY_RATE_LIMITER.getByName("service-total-test");
+    const decisions = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        limiter.consume(`192.0.2.${index + 1}`, resetAt, 30, 3),
+      ),
+    );
+
+    expect(decisions.filter((decision) => decision.allowed)).toHaveLength(3);
+    const denied = decisions.find((decision) => !decision.allowed);
+    expect(denied).toMatchObject({
+      allowed: false,
+      blockedBy: "service",
+      ipLimit: 30,
+      ipRemaining: 30,
+      serviceLimit: 3,
+      serviceRemaining: 0,
+    });
   });
 
   it("constructs a fixed DeepSeek request and returns normalized output", async () => {
@@ -147,6 +183,8 @@ describe("zako-zako translator Worker", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("X-RateLimit-Limit")).toBe("30");
     expect(response.headers.get("X-RateLimit-Remaining")).toBe("29");
+    expect(response.headers.get("X-RateLimit-Service-Limit")).toBe("300");
+    expect(response.headers.get("X-RateLimit-Service-Remaining")).toBe("299");
     expect(Number(response.headers.get("X-RateLimit-Reset"))).toBeGreaterThan(
       Math.floor(Date.now() / 1_000),
     );

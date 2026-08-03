@@ -8,7 +8,9 @@
   "keep_vars": true,
   "vars": {
     "ALLOWED_ORIGINS": "*",
-    "DEEPSEEK_MODEL": "deepseek-v4-flash"
+    "DEEPSEEK_MODEL": "deepseek-v4-flash",
+    "DAILY_IP_LIMIT": "30",
+    "DAILY_SERVICE_LIMIT": "300"
   },
   "durable_objects": {
     "bindings": [
