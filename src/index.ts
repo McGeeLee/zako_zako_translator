@@ -1,11 +1,12 @@
-const API_VERSION = "1.0.0";
+const API_VERSION = "1.1.0";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEFAULT_MODEL = "deepseek-v4-flash";
+const OPENAI_MODEL_ALIAS = "zako-zako-translator";
 const SUPPORTED_MODELS = new Set(["deepseek-v4-flash", "deepseek-v4-pro"]);
 const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_TEXT_LENGTH = 4_000;
-const UPSTREAM_TIMEOUT_MS = 60_000;
+const UPSTREAM_TIMEOUT_MS = 120_000;
 
 const ADDRESSES = new Set(["杂鱼前辈", "笨蛋哥哥", "废柴大叔", "小笨蛋"]);
 const STYLES = new Set(["甜蜜嘲讽", "傲娇挑衅", "温柔怜悯"]);
@@ -65,10 +66,43 @@ type TranslateInput = {
   text: string;
 };
 
+type TranslateRequest = TranslateInput & {
+  stream: boolean;
+};
+
+type ChatCompletionRequest = {
+  includeUsage: boolean;
+  input: TranslateInput;
+  maxTokens: number;
+  stream: boolean;
+  temperature: number;
+};
+
 type DeepSeekUsage = {
   completionTokens: number;
   promptTokens: number;
   totalTokens: number;
+};
+
+type DeepSeekCompletion = {
+  content: string;
+  created?: number;
+  finishReason: string;
+  id?: string;
+  usage?: DeepSeekUsage;
+};
+
+type DeepSeekCall = {
+  model: string;
+  response: Response;
+  startedAt: number;
+};
+
+type GenerationOptions = {
+  includeUsage: boolean;
+  maxTokens: number;
+  stream: boolean;
+  temperature: number;
 };
 
 type CorsDecision =
@@ -77,13 +111,20 @@ type CorsDecision =
 
 class ApiError extends Error {
   readonly code: string;
+  readonly param: string | null;
   readonly status: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    param: string | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.param = param;
   }
 }
 
@@ -123,11 +164,19 @@ function makeHeaders(
 
   if (corsOrigin !== null) {
     headers.set("Access-Control-Allow-Origin", corsOrigin);
+    headers.set("Access-Control-Expose-Headers", "X-Request-Id");
     if (corsOrigin !== "*") {
       headers.append("Vary", "Origin");
     }
   }
 
+  return headers;
+}
+
+function makeSseHeaders(corsOrigin: string | null, requestId: string): Headers {
+  const headers = makeHeaders(corsOrigin, requestId);
+  headers.set("Cache-Control", "no-store, no-transform");
+  headers.set("Content-Type", "text/event-stream; charset=utf-8");
   return headers;
 }
 
@@ -155,6 +204,33 @@ function errorResponse(
         code: error.code,
         message: error.message,
         requestId,
+      },
+    },
+    error.status,
+    corsOrigin,
+    requestId,
+  );
+}
+
+function openAiErrorResponse(
+  error: ApiError,
+  corsOrigin: string | null,
+  requestId: string,
+): Response {
+  const type =
+    error.status === 429
+      ? "rate_limit_error"
+      : error.status >= 500 || error.status === 499
+        ? "api_error"
+        : "invalid_request_error";
+
+  return jsonResponse(
+    {
+      error: {
+        message: error.message,
+        type,
+        param: error.param,
+        code: error.code.toLowerCase(),
       },
     },
     error.status,
@@ -213,41 +289,46 @@ async function readBoundedJson(
   }
 }
 
-function parseTranslateInput(value: unknown): TranslateInput {
-  if (!isRecord(value)) {
-    throw new ApiError(400, "INVALID_BODY", "请求体必须是 JSON 对象。");
+function parseTranslationFields(
+  value: Record<string, unknown>,
+  rawText: unknown,
+  textParam: string,
+): TranslateInput {
+  if (typeof rawText !== "string") {
+    throw new ApiError(400, "INVALID_TEXT", "待改写内容必须是字符串。", textParam);
   }
 
-  const allowedKeys = new Set(["text", "address", "style", "intensity"]);
-  const unexpectedKey = Object.keys(value).find((key) => !allowedKeys.has(key));
-  if (unexpectedKey !== undefined) {
-    throw new ApiError(400, "UNKNOWN_FIELD", `不支持字段：${unexpectedKey}。`);
-  }
-
-  if (typeof value.text !== "string") {
-    throw new ApiError(400, "INVALID_TEXT", "text 必须是字符串。");
-  }
-
-  const text = value.text.trim();
+  const text = rawText.trim();
   if (text.length === 0) {
-    throw new ApiError(400, "EMPTY_TEXT", "请先输入要改写的内容。");
+    throw new ApiError(400, "EMPTY_TEXT", "请先输入要改写的内容。", textParam);
   }
   if (text.length > MAX_TEXT_LENGTH) {
     throw new ApiError(
       400,
       "TEXT_TOO_LONG",
-      `text 最多允许 ${MAX_TEXT_LENGTH} 个字符。`,
+      `待改写内容最多允许 ${MAX_TEXT_LENGTH} 个字符。`,
+      textParam,
     );
   }
 
   const address = value.address ?? "杂鱼前辈";
   if (typeof address !== "string" || !ADDRESSES.has(address)) {
-    throw new ApiError(400, "INVALID_ADDRESS", "address 不是支持的称呼。");
+    throw new ApiError(
+      400,
+      "INVALID_ADDRESS",
+      "address 不是支持的称呼。",
+      "address",
+    );
   }
 
   const style = value.style ?? "甜蜜嘲讽";
   if (typeof style !== "string" || !STYLES.has(style)) {
-    throw new ApiError(400, "INVALID_STYLE", "style 不是支持的语气风格。");
+    throw new ApiError(
+      400,
+      "INVALID_STYLE",
+      "style 不是支持的语气风格。",
+      "style",
+    );
   }
 
   const intensity = value.intensity ?? 2;
@@ -257,10 +338,241 @@ function parseTranslateInput(value: unknown): TranslateInput {
     intensity < 1 ||
     intensity > 3
   ) {
-    throw new ApiError(400, "INVALID_INTENSITY", "intensity 必须是 1、2 或 3。");
+    throw new ApiError(
+      400,
+      "INVALID_INTENSITY",
+      "intensity 必须是 1、2 或 3。",
+      "intensity",
+    );
   }
 
   return { address, intensity, style, text };
+}
+
+function parseTranslateRequest(value: unknown): TranslateRequest {
+  if (!isRecord(value)) {
+    throw new ApiError(400, "INVALID_BODY", "请求体必须是 JSON 对象。");
+  }
+
+  const allowedKeys = new Set(["text", "address", "style", "intensity", "stream"]);
+  const unexpectedKey = Object.keys(value).find((key) => !allowedKeys.has(key));
+  if (unexpectedKey !== undefined) {
+    throw new ApiError(
+      400,
+      "UNKNOWN_FIELD",
+      `不支持字段：${unexpectedKey}。`,
+      unexpectedKey,
+    );
+  }
+
+  const stream = value.stream ?? false;
+  if (typeof stream !== "boolean") {
+    throw new ApiError(400, "INVALID_STREAM", "stream 必须是布尔值。", "stream");
+  }
+
+  return {
+    ...parseTranslationFields(value, value.text, "text"),
+    stream,
+  };
+}
+
+function extractUserText(messages: unknown): string {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new ApiError(
+      400,
+      "INVALID_MESSAGES",
+      "messages 必须是非空数组。",
+      "messages",
+    );
+  }
+
+  const lastUserMessage = messages.findLast(
+    (message) => isRecord(message) && message.role === "user",
+  );
+  if (!isRecord(lastUserMessage)) {
+    throw new ApiError(
+      400,
+      "INVALID_MESSAGES",
+      "messages 至少需要一条 user 消息。",
+      "messages",
+    );
+  }
+
+  const content = lastUserMessage.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    throw new ApiError(
+      400,
+      "INVALID_MESSAGES",
+      "最后一条 user 消息必须是纯文本。",
+      "messages",
+    );
+  }
+
+  const textParts: string[] = [];
+  for (const part of content) {
+    if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string") {
+      throw new ApiError(
+        400,
+        "UNSUPPORTED_MESSAGE_CONTENT",
+        "仅支持 user 消息中的 text 内容，不支持图片、音频或文件。",
+        "messages",
+      );
+    }
+    textParts.push(part.text);
+  }
+  return textParts.join("");
+}
+
+function parseChatCompletionRequest(
+  value: unknown,
+  configuredModel: string,
+): ChatCompletionRequest {
+  if (!isRecord(value)) {
+    throw new ApiError(
+      400,
+      "INVALID_BODY",
+      "请求体必须是 JSON 对象。",
+      null,
+    );
+  }
+
+  if (typeof value.model !== "string" || value.model.trim().length === 0) {
+    throw new ApiError(400, "MISSING_MODEL", "model 是必填字符串。", "model");
+  }
+  if (
+    value.model !== OPENAI_MODEL_ALIAS &&
+    value.model !== configuredModel
+  ) {
+    throw new ApiError(
+      404,
+      "MODEL_NOT_FOUND",
+      `模型 ${value.model} 不存在；请使用 ${OPENAI_MODEL_ALIAS}。`,
+      "model",
+    );
+  }
+
+  const unsupportedFields = [
+    "tools",
+    "tool_choice",
+    "functions",
+    "function_call",
+    "response_format",
+    "modalities",
+    "audio",
+    "stop",
+    "logprobs",
+    "top_logprobs",
+  ];
+  const unsupportedField = unsupportedFields.find(
+    (field) => value[field] !== undefined && value[field] !== null,
+  );
+  if (unsupportedField !== undefined) {
+    throw new ApiError(
+      400,
+      "UNSUPPORTED_PARAMETER",
+      `当前翻译器不支持参数：${unsupportedField}。`,
+      unsupportedField,
+    );
+  }
+
+  const n = value.n ?? 1;
+  if (n !== 1) {
+    throw new ApiError(400, "UNSUPPORTED_PARAMETER", "n 目前只支持 1。", "n");
+  }
+
+  const stream = value.stream ?? false;
+  if (typeof stream !== "boolean") {
+    throw new ApiError(400, "INVALID_STREAM", "stream 必须是布尔值。", "stream");
+  }
+
+  let includeUsage = false;
+  if (value.stream_options !== undefined && value.stream_options !== null) {
+    if (!stream) {
+      throw new ApiError(
+        400,
+        "INVALID_STREAM_OPTIONS",
+        "stream_options 只能与 stream=true 一起使用。",
+        "stream_options",
+      );
+    }
+    if (!isRecord(value.stream_options)) {
+      throw new ApiError(
+        400,
+        "INVALID_STREAM_OPTIONS",
+        "stream_options 必须是对象。",
+        "stream_options",
+      );
+    }
+    const includeUsageValue = value.stream_options.include_usage ?? false;
+    if (typeof includeUsageValue !== "boolean") {
+      throw new ApiError(
+        400,
+        "INVALID_STREAM_OPTIONS",
+        "stream_options.include_usage 必须是布尔值。",
+        "stream_options",
+      );
+    }
+    includeUsage = includeUsageValue;
+  }
+
+  const hasMaxTokens = value.max_tokens !== undefined && value.max_tokens !== null;
+  const hasMaxCompletionTokens =
+    value.max_completion_tokens !== undefined &&
+    value.max_completion_tokens !== null;
+  if (hasMaxTokens && hasMaxCompletionTokens) {
+    throw new ApiError(
+      400,
+      "CONFLICTING_PARAMETERS",
+      "max_tokens 与 max_completion_tokens 不能同时设置。",
+      "max_tokens",
+    );
+  }
+
+  const maxTokensValue = hasMaxCompletionTokens
+    ? value.max_completion_tokens
+    : hasMaxTokens
+      ? value.max_tokens
+      : 512;
+  if (
+    typeof maxTokensValue !== "number" ||
+    !Number.isInteger(maxTokensValue) ||
+    maxTokensValue < 1 ||
+    maxTokensValue > 512
+  ) {
+    throw new ApiError(
+      400,
+      "INVALID_MAX_TOKENS",
+      "max_tokens/max_completion_tokens 必须是 1 到 512 的整数。",
+      hasMaxCompletionTokens ? "max_completion_tokens" : "max_tokens",
+    );
+  }
+
+  const temperature = value.temperature ?? 0.8;
+  if (
+    typeof temperature !== "number" ||
+    !Number.isFinite(temperature) ||
+    temperature < 0 ||
+    temperature > 2
+  ) {
+    throw new ApiError(
+      400,
+      "INVALID_TEMPERATURE",
+      "temperature 必须是 0 到 2 之间的数字。",
+      "temperature",
+    );
+  }
+
+  const sourceText = extractUserText(value.messages);
+  return {
+    includeUsage,
+    input: parseTranslationFields(value, sourceText, "messages"),
+    maxTokens: maxTokensValue,
+    stream,
+    temperature,
+  };
 }
 
 function extractUsage(value: unknown): DeepSeekUsage | undefined {
@@ -282,7 +594,9 @@ function extractUsage(value: unknown): DeepSeekUsage | undefined {
 
 function extractCompletion(payload: unknown): {
   content: string;
+  created?: number;
   finishReason: string;
+  id?: string;
   usage?: DeepSeekUsage;
 } {
   if (!isRecord(payload) || !Array.isArray(payload.choices)) {
@@ -304,9 +618,17 @@ function extractCompletion(payload: unknown): {
   }
 
   const usage = extractUsage(payload.usage);
+  const id = typeof payload.id === "string" ? payload.id : undefined;
+  const created =
+    typeof payload.created === "number" && Number.isInteger(payload.created)
+      ? payload.created
+      : undefined;
+
   return {
-    content: content.trim(),
+    content,
+    ...(created === undefined ? {} : { created }),
     finishReason,
+    ...(id === undefined ? {} : { id }),
     ...(usage === undefined ? {} : { usage }),
   };
 }
@@ -340,6 +662,30 @@ function validateFinishReason(finishReason: string): void {
   throw new ApiError(502, "UNEXPECTED_FINISH_REASON", "模型服务未正常完成改写。");
 }
 
+function validateOpenAiFinishReason(finishReason: string): void {
+  if (
+    finishReason === "stop" ||
+    finishReason === "length" ||
+    finishReason === "content_filter" ||
+    finishReason === "tool_calls" ||
+    finishReason === "function_call"
+  ) {
+    return;
+  }
+  if (finishReason === "insufficient_system_resource") {
+    throw new ApiError(
+      503,
+      "UPSTREAM_UNAVAILABLE",
+      "模型服务资源不足，请稍后重试。",
+    );
+  }
+  throw new ApiError(
+    502,
+    "INVALID_UPSTREAM_RESPONSE",
+    "模型服务返回了不支持的结束状态。",
+  );
+}
+
 function chooseModel(configuredModel: string): string {
   return SUPPORTED_MODELS.has(configuredModel) ? configuredModel : DEFAULT_MODEL;
 }
@@ -355,16 +701,13 @@ async function enforceRateLimit(request: Request, env: Env): Promise<void> {
   }
 }
 
-async function translate(
+async function callDeepSeek(
   input: TranslateInput,
   env: Env,
   requestId: string,
-): Promise<{
-  finishReason: string;
-  model: string;
-  result: string;
-  usage?: DeepSeekUsage;
-}> {
+  options: GenerationOptions,
+  clientSignal: AbortSignal,
+): Promise<DeepSeekCall> {
   if (!env.DEEPSEEK_API_KEY || env.DEEPSEEK_API_KEY === "local-development-placeholder") {
     throw new ApiError(
       503,
@@ -374,7 +717,7 @@ async function translate(
   }
 
   const model = chooseModel(env.DEEPSEEK_MODEL);
-  const upstreamRequest = {
+  const upstreamRequest: Record<string, unknown> = {
     model,
     messages: [
       {
@@ -387,12 +730,16 @@ async function translate(
       },
     ],
     thinking: { type: "disabled" },
-    stream: false,
-    max_tokens: 512,
-    temperature: 0.8,
+    stream: options.stream,
+    max_tokens: options.maxTokens,
+    temperature: options.temperature,
   };
+  if (options.stream && options.includeUsage) {
+    upstreamRequest.stream_options = { include_usage: true };
+  }
 
   const startedAt = Date.now();
+  const timeoutSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
   let upstream: Response;
   try {
     upstream = await fetch(DEEPSEEK_API_URL, {
@@ -402,10 +749,10 @@ async function translate(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(upstreamRequest),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      signal: AbortSignal.any([clientSignal, timeoutSignal]),
     });
   } catch (error) {
-    const isTimeout = error instanceof DOMException && error.name === "TimeoutError";
+    const isTimeout = timeoutSignal.aborted;
     console.error(
       JSON.stringify({
         message: "deepseek_request_failed",
@@ -414,6 +761,9 @@ async function translate(
         elapsedMs: Date.now() - startedAt,
       }),
     );
+    if (clientSignal.aborted && !isTimeout) {
+      throw new ApiError(499, "CLIENT_CLOSED_REQUEST", "客户端已取消请求。");
+    }
     throw isTimeout
       ? new ApiError(504, "UPSTREAM_TIMEOUT", "模型服务响应超时，请重试。")
       : new ApiError(502, "UPSTREAM_NETWORK_ERROR", "无法连接模型服务。");
@@ -434,144 +784,339 @@ async function translate(
     throw mapUpstreamStatus(upstream.status);
   }
 
+  return { model, response: upstream, startedAt };
+}
+
+async function readDeepSeekCompletion(call: DeepSeekCall): Promise<DeepSeekCompletion> {
   let payload: unknown;
   try {
-    payload = await readBoundedJson(upstream.body, MAX_RESPONSE_BYTES);
+    payload = await readBoundedJson(call.response.body, MAX_RESPONSE_BYTES);
   } catch (error) {
     if (error instanceof ApiError) {
       throw new ApiError(502, "INVALID_UPSTREAM_RESPONSE", "模型服务返回了无效响应。");
     }
     throw error;
   }
-  const completion = extractCompletion(payload);
-  validateFinishReason(completion.finishReason);
+  return extractCompletion(payload);
+}
 
+function logCompletion(
+  call: DeepSeekCall,
+  completion: DeepSeekCompletion,
+  requestId: string,
+): void {
   console.log(
     JSON.stringify({
       message: "translation_completed",
       requestId,
-      model,
-      elapsedMs: Date.now() - startedAt,
+      model: call.model,
+      elapsedMs: Date.now() - call.startedAt,
       totalTokens: completion.usage?.totalTokens,
     }),
   );
+}
 
+function legacyCompletionResponse(
+  call: DeepSeekCall,
+  completion: DeepSeekCompletion,
+): {
+  finishReason: string;
+  model: string;
+  result: string;
+  usage?: DeepSeekUsage;
+} {
   return {
-    result: completion.content,
-    model,
+    result: completion.content.trim(),
+    model: call.model,
     finishReason: completion.finishReason,
     ...(completion.usage === undefined ? {} : { usage: completion.usage }),
   };
+}
+
+function openAiCompletionResponse(
+  call: DeepSeekCall,
+  completion: DeepSeekCompletion,
+  requestId: string,
+): Record<string, unknown> {
+  const usage =
+    completion.usage === undefined
+      ? undefined
+      : {
+          prompt_tokens: completion.usage.promptTokens,
+          completion_tokens: completion.usage.completionTokens,
+          total_tokens: completion.usage.totalTokens,
+        };
+
+  return {
+    id: completion.id ?? `chatcmpl-${requestId.replaceAll("-", "")}`,
+    object: "chat.completion",
+    created: completion.created ?? Math.floor(Date.now() / 1000),
+    model: call.model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content: completion.content,
+        },
+        logprobs: null,
+        finish_reason: completion.finishReason,
+      },
+    ],
+    ...(usage === undefined ? {} : { usage }),
+  };
+}
+
+async function streamingResponse(
+  call: DeepSeekCall,
+  corsOrigin: string | null,
+  requestId: string,
+): Promise<Response> {
+  const contentType = call.response.headers.get("Content-Type") ?? "";
+  if (
+    call.response.body === null ||
+    !contentType.toLowerCase().includes("text/event-stream")
+  ) {
+    if (call.response.body !== null) {
+      await call.response.body.cancel();
+    }
+    throw new ApiError(
+      502,
+      "INVALID_UPSTREAM_STREAM",
+      "模型服务没有返回有效的流式响应。",
+    );
+  }
+
+  console.log(
+    JSON.stringify({
+      message: "translation_stream_started",
+      requestId,
+      model: call.model,
+      elapsedMs: Date.now() - call.startedAt,
+    }),
+  );
+
+  return new Response(call.response.body, {
+    status: 200,
+    headers: makeSseHeaders(corsOrigin, requestId),
+  });
+}
+
+function ensureJsonRequest(request: Request): void {
+  const contentType = request.headers.get("Content-Type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    throw new ApiError(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Content-Type 必须是 application/json。",
+    );
+  }
+
+  const contentLength = request.headers.get("Content-Length");
+  if (contentLength !== null) {
+    const declaredLength = Number(contentLength);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
+      throw new ApiError(413, "BODY_TOO_LARGE", "请求体过大。");
+    }
+  }
+}
+
+function preflightResponse(
+  corsOrigin: string | null,
+  requestId: string,
+  methods: string,
+): Response {
+  const headers = makeHeaders(corsOrigin, requestId, {
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Methods": methods,
+    "Access-Control-Max-Age": "86400",
+  });
+  headers.delete("Content-Type");
+  return new Response(null, { status: 204, headers });
 }
 
 export default {
   async fetch(request, env): Promise<Response> {
     const requestId = crypto.randomUUID();
     const url = new URL(request.url);
+    const isOpenAiRoute =
+      url.pathname === "/v1/chat/completions" || url.pathname === "/v1/models";
     const cors = decideCors(request.headers.get("Origin"), env.ALLOWED_ORIGINS);
 
     if (!cors.allowed) {
-      return errorResponse(
-        new ApiError(403, "ORIGIN_NOT_ALLOWED", "该来源不允许调用此 API。"),
-        null,
-        requestId,
+      const error = new ApiError(
+        403,
+        "ORIGIN_NOT_ALLOWED",
+        "该来源不允许调用此 API。",
       );
+      return isOpenAiRoute
+        ? openAiErrorResponse(error, null, requestId)
+        : errorResponse(error, null, requestId);
     }
 
     const corsOrigin = cors.responseOrigin;
 
-    if (request.method === "OPTIONS") {
-      if (url.pathname !== "/v1/translate") {
-        return errorResponse(
-          new ApiError(404, "NOT_FOUND", "接口不存在。"),
+    try {
+      if (request.method === "OPTIONS") {
+        if (
+          url.pathname === "/v1/translate" ||
+          url.pathname === "/v1/chat/completions"
+        ) {
+          return preflightResponse(
+            corsOrigin,
+            requestId,
+            "POST, OPTIONS",
+          );
+        }
+        if (url.pathname === "/v1/models") {
+          return preflightResponse(corsOrigin, requestId, "GET, OPTIONS");
+        }
+        throw new ApiError(404, "NOT_FOUND", "接口不存在。");
+      }
+
+      if (request.method === "GET" && url.pathname === "/") {
+        return jsonResponse(
+          {
+            name: "zako-zako-translator",
+            version: API_VERSION,
+            endpoints: {
+              health: "/health",
+              translate: "/v1/translate",
+              chatCompletions: "/v1/chat/completions",
+              models: "/v1/models",
+            },
+          },
+          200,
           corsOrigin,
           requestId,
         );
       }
 
-      return new Response(null, {
-        status: 204,
-        headers: makeHeaders(corsOrigin, requestId, {
-          "Access-Control-Allow-Headers": "Content-Type",
-          "Access-Control-Allow-Methods": "POST, OPTIONS",
-          "Access-Control-Max-Age": "86400",
-        }),
-      });
-    }
+      if (request.method === "GET" && url.pathname === "/health") {
+        return jsonResponse(
+          {
+            ok: true,
+            configured: Boolean(
+              env.DEEPSEEK_API_KEY &&
+                env.DEEPSEEK_API_KEY !== "local-development-placeholder",
+            ),
+            model: chooseModel(env.DEEPSEEK_MODEL),
+            version: API_VERSION,
+          },
+          200,
+          corsOrigin,
+          requestId,
+        );
+      }
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return jsonResponse(
-        {
-          name: "zako-zako-translator",
-          version: API_VERSION,
-          endpoints: { health: "/health", translate: "/v1/translate" },
-        },
-        200,
-        corsOrigin,
-        requestId,
-      );
-    }
+      if (url.pathname === "/v1/models") {
+        if (request.method !== "GET") {
+          throw new ApiError(
+            405,
+            "METHOD_NOT_ALLOWED",
+            "该接口仅支持 GET。",
+          );
+        }
+        return jsonResponse(
+          {
+            object: "list",
+            data: [
+              {
+                id: OPENAI_MODEL_ALIAS,
+                object: "model",
+                created: 0,
+                owned_by: "McGeeLee",
+              },
+            ],
+          },
+          200,
+          corsOrigin,
+          requestId,
+        );
+      }
 
-    if (request.method === "GET" && url.pathname === "/health") {
-      return jsonResponse(
-        {
-          ok: true,
-          configured: Boolean(
-            env.DEEPSEEK_API_KEY &&
-              env.DEEPSEEK_API_KEY !== "local-development-placeholder",
-          ),
-          model: chooseModel(env.DEEPSEEK_MODEL),
-          version: API_VERSION,
-        },
-        200,
-        corsOrigin,
-        requestId,
-      );
-    }
+      if (
+        url.pathname !== "/v1/translate" &&
+        url.pathname !== "/v1/chat/completions"
+      ) {
+        throw new ApiError(404, "NOT_FOUND", "接口不存在。");
+      }
+      if (request.method !== "POST") {
+        throw new ApiError(
+          405,
+          "METHOD_NOT_ALLOWED",
+          "该接口仅支持 POST。",
+        );
+      }
 
-    if (url.pathname !== "/v1/translate") {
-      return errorResponse(
-        new ApiError(404, "NOT_FOUND", "接口不存在。"),
-        corsOrigin,
-        requestId,
-      );
-    }
-
-    if (request.method !== "POST") {
-      return errorResponse(
-        new ApiError(405, "METHOD_NOT_ALLOWED", "该接口仅支持 POST。"),
-        corsOrigin,
-        requestId,
-      );
-    }
-
-    const contentType = request.headers.get("Content-Type") ?? "";
-    if (!contentType.toLowerCase().startsWith("application/json")) {
-      return errorResponse(
-        new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type 必须是 application/json。"),
-        corsOrigin,
-        requestId,
-      );
-    }
-
-    const declaredLength = Number(request.headers.get("Content-Length"));
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
-      return errorResponse(
-        new ApiError(413, "BODY_TOO_LARGE", "请求体过大。"),
-        corsOrigin,
-        requestId,
-      );
-    }
-
-    try {
+      ensureJsonRequest(request);
       const body = await readBoundedJson(request.body, MAX_REQUEST_BYTES);
-      const input = parseTranslateInput(body);
+
+      if (url.pathname === "/v1/translate") {
+        const parsed = parseTranslateRequest(body);
+        await enforceRateLimit(request, env);
+        const call = await callDeepSeek(
+          parsed,
+          env,
+          requestId,
+          {
+            stream: parsed.stream,
+            includeUsage: parsed.stream,
+            maxTokens: 512,
+            temperature: 0.8,
+          },
+          request.signal,
+        );
+        if (parsed.stream) {
+          return await streamingResponse(call, corsOrigin, requestId);
+        }
+
+        const completion = await readDeepSeekCompletion(call);
+        validateFinishReason(completion.finishReason);
+        logCompletion(call, completion, requestId);
+        return jsonResponse(
+          legacyCompletionResponse(call, completion),
+          200,
+          corsOrigin,
+          requestId,
+        );
+      }
+
+      const parsed = parseChatCompletionRequest(
+        body,
+        chooseModel(env.DEEPSEEK_MODEL),
+      );
       await enforceRateLimit(request, env);
-      const result = await translate(input, env, requestId);
-      return jsonResponse(result, 200, corsOrigin, requestId);
+      const call = await callDeepSeek(
+        parsed.input,
+        env,
+        requestId,
+        {
+          stream: parsed.stream,
+          includeUsage: parsed.includeUsage,
+          maxTokens: parsed.maxTokens,
+          temperature: parsed.temperature,
+        },
+        request.signal,
+      );
+      if (parsed.stream) {
+        return await streamingResponse(call, corsOrigin, requestId);
+      }
+
+      const completion = await readDeepSeekCompletion(call);
+      validateOpenAiFinishReason(completion.finishReason);
+      logCompletion(call, completion, requestId);
+      return jsonResponse(
+        openAiCompletionResponse(call, completion, requestId),
+        200,
+        corsOrigin,
+        requestId,
+      );
     } catch (error) {
       if (error instanceof ApiError) {
-        return errorResponse(error, corsOrigin, requestId);
+        return isOpenAiRoute
+          ? openAiErrorResponse(error, corsOrigin, requestId)
+          : errorResponse(error, corsOrigin, requestId);
       }
 
       console.error(
@@ -582,11 +1127,14 @@ export default {
           path: url.pathname,
         }),
       );
-      return errorResponse(
-        new ApiError(500, "INTERNAL_ERROR", "服务器内部错误。"),
-        corsOrigin,
-        requestId,
+      const internalError = new ApiError(
+        500,
+        "INTERNAL_ERROR",
+        "服务器内部错误。",
       );
+      return isOpenAiRoute
+        ? openAiErrorResponse(internalError, corsOrigin, requestId)
+        : errorResponse(internalError, corsOrigin, requestId);
     }
   },
 } satisfies ExportedHandler<Env>;

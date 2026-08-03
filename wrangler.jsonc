@@ -3,8 +3,9 @@
   "name": "zako-zako-translator",
   "main": "src/index.ts",
   "compatibility_date": "2026-08-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": true,
+  "keep_vars": true,
   "vars": {
     "ALLOWED_ORIGINS": "*",
     "DEEPSEEK_MODEL": "deepseek-v4-flash"
