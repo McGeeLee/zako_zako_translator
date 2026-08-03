@@ -1,34 +1,37 @@
 # 雌小鬼转换器 ♡
 
-一个部署在 Cloudflare 上的 AI 语气改写工具：Pages 前端流式显示结果，Worker 校验请求并调用 DeepSeek 官方 API，同时向外部客户端提供 OpenAI Chat Completions 兼容接口。
+一个部署在 Cloudflare 上的 AI 语气改写工具：网页端流式显示结果，API 服务校验请求并调用 DeepSeek 官方 API，同时向外部客户端提供 OpenAI Chat Completions 兼容接口。
+
+- 在线体验：[https://zako.mcgeelee.com](https://zako.mcgeelee.com)
+- API 地址：[https://api.zako.mcgeelee.com](https://api.zako.mcgeelee.com)
 
 ## 架构
 
 ```text
-Cloudflare Pages ── POST /v1/translate (SSE) ──┐
+在线体验 ── POST /v1/translate (SSE) ──────────┐
                                                ▼
-外部 OpenAI 客户端 ── POST /v1/chat/completions ──▶ Cloudflare Worker
+外部 OpenAI 客户端 ── POST /v1/chat/completions ──▶ API 服务
                                                         ├──▶ DailyRateLimiter DO
                                                         │     IP + UTC 日期原子计数
                                                         │
                                                         └──▶ DeepSeek Chat Completions (SSE)
 ```
 
-- Pages：纯静态 `index.html`，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
-- Worker：TypeScript API；固定内部提示词和上游地址，调用方不能覆盖系统提示词。
+- 网页端：纯静态 `index.html`，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
+- API 服务：TypeScript 后端；固定内部提示词和上游地址，调用方不能覆盖系统提示词。
 - 模型：默认使用 `deepseek-v4-flash`，并关闭 thinking，避免短文本改写混入 reasoning 流。
-- Secret：`DEEPSEEK_API_KEY` 只保存在 Worker 的 Variables and Secrets 中。
+- Secret：`DEEPSEEK_API_KEY` 只保存在 Cloudflare 的加密 Secret 中。
 - 防护：16 KiB 请求上限、4,000 字符文本上限、120 秒上游超时、CORS、结构化错误，以及每 IP 每个 UTC 日最多 30 次的强一致额度。
-- 部署：Pages 与 Worker 都由 Cloudflare 从 GitHub `main` 分支自动拉取和部署。
+- 部署：网页端与 API 服务都由 Cloudflare 从 GitHub `main` 分支自动拉取和部署。
 
 仓库中的旧 `app.py` 是历史 Streamlit 版本，不参与 Cloudflare 构建或部署。
 
 ## API
 
-Worker 地址：
+API 地址：
 
 ```text
-https://zako-zako-translator.mcgeelee.workers.dev
+https://api.zako.mcgeelee.com
 ```
 
 ### 简洁翻译接口
@@ -75,7 +78,7 @@ POST /v1/translate
 
 ```bash
 curl --no-buffer --request POST \
-  'https://zako-zako-translator.mcgeelee.workers.dev/v1/translate' \
+  'https://api.zako.mcgeelee.com/v1/translate' \
   --header 'Accept: text/event-stream' \
   --header 'Content-Type: application/json' \
   --data '{"text":"这个任务明天之前记得完成。","style":"温柔怜悯","intensity":3,"stream":true}'
@@ -86,7 +89,7 @@ curl --no-buffer --request POST \
 将 OpenAI 客户端的 `baseURL` / `base_url` 指向：
 
 ```text
-https://zako-zako-translator.mcgeelee.workers.dev/v1
+https://api.zako.mcgeelee.com/v1
 ```
 
 支持：
@@ -123,9 +126,9 @@ https://zako-zako-translator.mcgeelee.workers.dev/v1
 
 这是“翻译器兼容端点”，不是通用聊天代理：
 
-- Worker 只改写最后一条 `user` 纯文本消息。
+- API 服务只改写最后一条 `user` 纯文本消息。
 - 调用方的 `system` / `developer` 消息不会覆盖内部提示词。
-- 模型名使用 `zako-zako-translator`；它映射到 Worker 配置的 DeepSeek 模型。
+- 模型名使用 `zako-zako-translator`；它映射到后端配置的 DeepSeek 模型。
 - 不支持 tools、图片、音频、文件、结构化输出或 `n > 1`。
 - 输出 token 上限为 512。
 
@@ -135,8 +138,8 @@ OpenAI JavaScript SDK 示例：
 import OpenAI from "openai";
 
 const client = new OpenAI({
-  apiKey: "public-worker",
-  baseURL: "https://zako-zako-translator.mcgeelee.workers.dev/v1",
+  apiKey: "public-api",
+  baseURL: "https://api.zako.mcgeelee.com/v1",
 });
 
 const stream = await client.chat.completions.create({
@@ -152,7 +155,7 @@ for await (const chunk of stream) {
 }
 ```
 
-当前外部接口没有调用方鉴权，因此 SDK 中的 `apiKey` 只是满足客户端构造要求，不会被 Worker 当作 DeepSeek key 使用。DeepSeek key 永远不会发送给调用方。
+当前外部接口没有调用方鉴权，因此 SDK 中的 `apiKey` 只是满足客户端构造要求，不会被后端当作 DeepSeek key 使用。DeepSeek key 永远不会发送给调用方。
 
 OpenAI 兼容路由的错误使用标准结构，追踪 ID 位于 `X-Request-Id` 响应头：
 
@@ -214,13 +217,13 @@ npm ci
 cp .dev.vars.example .dev.vars
 ```
 
-把本地 DeepSeek key 写入 `.dev.vars` 后启动 Worker：
+把本地 DeepSeek key 写入 `.dev.vars` 后启动 API 服务：
 
 ```bash
-npm run dev:worker
+npx wrangler dev
 ```
 
-前端默认调用生产 Worker。需要联调本地 Worker时，将 `index.html` 顶部的 `api-url` 临时改为 `http://localhost:8787/v1/translate`，完成后不要提交本地地址。
+前端默认调用生产 API。需要联调本地 API 时，将 `index.html` 顶部的 `api-url` 临时改为 `http://localhost:8787/v1/translate`，完成后不要提交本地地址。
 
 验证全部代码：
 
@@ -236,9 +239,9 @@ npm run types
 
 ## GitHub → Cloudflare 自动部署
 
-Pages 和 Worker 都连接 GitHub 仓库 `McGeeLee/zako_zako_translator`，生产分支为 `main`。Cloudflare 直接拉取提交，不使用本地 Direct Upload。
+网页端和 API 服务都连接 GitHub 仓库 `McGeeLee/zako_zako_translator`，生产分支为 `main`。Cloudflare 直接拉取提交，不使用本地 Direct Upload。
 
-### Pages 构建设置
+### 网页端构建设置
 
 | 设置 | 值 |
 | --- | --- |
@@ -247,21 +250,21 @@ Pages 和 Worker 都连接 GitHub 仓库 `McGeeLee/zako_zako_translator`，生�
 | Build output directory | `dist` |
 | Production branch | `main` |
 
-### Worker 构建设置
+### API 服务构建设置
 
 | 设置 | 值 |
 | --- | --- |
-| Worker name | `zako-zako-translator` |
+| Service name | `zako-zako-translator` |
 | Root directory | `/` |
 | Build command | `npm run check` |
 | Deploy command | `npx wrangler deploy --minify` |
 | Production branch | `main` |
 
-推送到 `main` 后，Pages 与 Worker 会分别触发构建。Worker 构建中的 `npm run check` 会运行类型检查、Vitest 和 Pages 构建。
+推送到 `main` 后，网页端与 API 服务会分别触发构建。API 服务构建中的 `npm run check` 会运行类型检查、Vitest 和网页端构建。
 
 ## 配置 DeepSeek Secret
 
-在 Cloudflare Dashboard 的 Worker 设置中添加：
+在 Cloudflare Dashboard 对应服务的 Variables and Secrets 中添加：
 
 ```text
 Name:  DEEPSEEK_API_KEY
@@ -280,8 +283,8 @@ npx wrangler secret put DEEPSEEK_API_KEY
 - 必须选择加密的 **Secret**，不要选择 Plain text。
 - 如果 key 曾被保存为 Plain text 或出现在日志中，应先在 DeepSeek 撤销并重新生成，再以 Secret 保存。
 - `wrangler.jsonc` 已设置 `keep_vars: true`，Git 自动部署不会删除 Dashboard 中的普通变量。
-- Wrangler 部署本来就不会删除已加密 Secret；只有显式执行 secret delete 才会删除。
-- 不要把 key 放进 `wrangler.jsonc`、Pages 环境变量、Workers Builds 环境变量或任何 Git 提交。
+- Wrangler 部署不会删除已加密 Secret；只有显式执行 secret delete 才会删除。
+- 不要把 key 放进 `wrangler.jsonc`、网页端环境变量、构建环境变量或任何 Git 提交。
 
 ## 安全说明
 
