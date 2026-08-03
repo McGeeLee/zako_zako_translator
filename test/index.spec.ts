@@ -1,4 +1,5 @@
 import { exports } from "cloudflare:workers";
+import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 async function callWorker(
@@ -22,7 +23,7 @@ describe("zako-zako translator Worker", () => {
       ok: true,
       configured: true,
       model: "deepseek-v4-flash",
-      version: "1.1.0",
+      version: "1.2.0",
     });
   });
 
@@ -37,6 +38,77 @@ describe("zako-zako translator Worker", () => {
 
     expect(response.status).toBe(400);
     expect(payload).toMatchObject({ error: { code: "EMPTY_TEXT" } });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("enforces one shared daily quota of 30 requests per IP", async () => {
+    const now = Date.now();
+    const date = new Date(now);
+    const day = date.toISOString().slice(0, 10);
+    const resetAt = Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate() + 1,
+    );
+    const clientAddress = "198.51.100.30";
+    const limiter = env.DAILY_RATE_LIMITER.getByName(
+      `translate:${day}:${clientAddress}`,
+    );
+
+    const decisions = await Promise.all(
+      Array.from({ length: 31 }, () => limiter.consume(resetAt)),
+    );
+    expect(decisions.filter((decision) => decision.allowed)).toHaveLength(30);
+    expect(decisions.filter((decision) => !decision.allowed)).toHaveLength(1);
+    expect(decisions.every((decision) => decision.limit === 30)).toBe(true);
+    expect(
+      decisions.filter((decision) => !decision.allowed)[0]?.remaining,
+    ).toBe(0);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const translateResponse = await callWorker("/v1/translate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": clientAddress,
+      },
+      body: JSON.stringify({ text: "额度测试" }),
+    });
+    const translatePayload = await translateResponse.json();
+
+    expect(translateResponse.status).toBe(429);
+    expect(translateResponse.headers.get("X-RateLimit-Limit")).toBe("30");
+    expect(translateResponse.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(translateResponse.headers.get("X-RateLimit-Reset")).toBe(
+      String(Math.floor(resetAt / 1_000)),
+    );
+    expect(Number(translateResponse.headers.get("Retry-After"))).toBeGreaterThan(
+      0,
+    );
+    expect(translatePayload).toMatchObject({
+      error: { code: "DAILY_RATE_LIMITED" },
+    });
+
+    const openAiResponse = await callWorker("/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": clientAddress,
+      },
+      body: JSON.stringify({
+        model: "zako-zako-translator",
+        messages: [{ role: "user", content: "共享额度测试" }],
+      }),
+    });
+    const openAiPayload = await openAiResponse.json();
+
+    expect(openAiResponse.status).toBe(429);
+    expect(openAiPayload).toMatchObject({
+      error: {
+        type: "rate_limit_error",
+        code: "daily_rate_limited",
+      },
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -73,6 +145,11 @@ describe("zako-zako translator Worker", () => {
     const payload = await response.json();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("X-RateLimit-Limit")).toBe("30");
+    expect(response.headers.get("X-RateLimit-Remaining")).toBe("29");
+    expect(Number(response.headers.get("X-RateLimit-Reset"))).toBeGreaterThan(
+      Math.floor(Date.now() / 1_000),
+    );
     expect(payload).toEqual({
       result: "不会吧不会吧？这点小事也要提醒吗♡",
       model: "deepseek-v4-flash",

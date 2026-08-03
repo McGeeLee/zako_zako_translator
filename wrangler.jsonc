@@ -10,14 +10,18 @@
     "ALLOWED_ORIGINS": "*",
     "DEEPSEEK_MODEL": "deepseek-v4-flash"
   },
-  "ratelimits": [
-    {
-      "name": "TRANSLATE_RATE_LIMITER",
-      "namespace_id": "1001",
-      "simple": {
-        "limit": 20,
-        "period": 60
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DAILY_RATE_LIMITER",
+        "class_name": "DailyRateLimiter"
       }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DailyRateLimiter"]
     }
   ],
   "observability": {

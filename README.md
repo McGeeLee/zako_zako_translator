@@ -8,17 +8,17 @@
 Cloudflare Pages ── POST /v1/translate (SSE) ──┐
                                                ▼
 外部 OpenAI 客户端 ── POST /v1/chat/completions ──▶ Cloudflare Worker
+                                                        ├──▶ DailyRateLimiter DO
+                                                        │     IP + UTC 日期原子计数
                                                         │
-                                                        │ Bearer Secret
-                                                        ▼
-                                           DeepSeek Chat Completions (SSE)
+                                                        └──▶ DeepSeek Chat Completions (SSE)
 ```
 
 - Pages：纯静态 `index.html`，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
 - Worker：TypeScript API；固定内部提示词和上游地址，调用方不能覆盖系统提示词。
 - 模型：默认使用 `deepseek-v4-flash`，并关闭 thinking，避免短文本改写混入 reasoning 流。
 - Secret：`DEEPSEEK_API_KEY` 只保存在 Worker 的 Variables and Secrets 中。
-- 防护：16 KiB 请求上限、4,000 字符文本上限、120 秒上游超时、CORS、结构化错误和 Cloudflare 原生 Rate Limiting。
+- 防护：16 KiB 请求上限、4,000 字符文本上限、120 秒上游超时、CORS、结构化错误，以及每 IP 每个 UTC 日最多 30 次的强一致额度。
 - 部署：Pages 与 Worker 都由 Cloudflare 从 GitHub `main` 分支自动拉取和部署。
 
 仓库中的旧 `app.py` 是历史 Streamlit 版本，不参与 Cloudflare 构建或部署。
@@ -186,6 +186,25 @@ OpenAI 兼容路由的错误使用标准结构，追踪 ID 位于 `X-Request-Id`
 - `GET /v1/models`：OpenAI 模型列表。
 - `OPTIONS /v1/translate`、`OPTIONS /v1/chat/completions`：浏览器跨域预检。
 
+### 每日调用额度
+
+`/v1/translate` 与 `/v1/chat/completions` 共用同一份额度：
+
+- 同一 `CF-Connecting-IP` 每个 UTC 自然日最多发起 30 次有效生成请求。
+- 请求通过 JSON 和字段校验后、调用 DeepSeek 前计数；无效请求不占额度。
+- 第 31 次返回 HTTP `429`，并在 UTC 00:00 自动切换到新额度。
+- Durable Object 按“IP + UTC 日期”分片，使用事务原子计数，多个 Cloudflare location 的并发请求不会突破 30 次上限。
+
+成功响应和额度耗尽错误都会提供：
+
+```text
+X-RateLimit-Limit: 30
+X-RateLimit-Remaining: 29
+X-RateLimit-Reset: <下次 UTC 00:00 的 Unix 秒>
+```
+
+额度耗尽时还会返回 `Retry-After`。旧日期对应的 Durable Object 会在窗口结束后自动清理存储。
+
 ## 本地开发
 
 需要 Node.js 22 或更新版本。
@@ -266,6 +285,6 @@ npx wrangler secret put DEEPSEEK_API_KEY
 
 ## 安全说明
 
-当前 API 明确作为公开接口使用，所以 `ALLOWED_ORIGINS` 默认为 `*`。CORS 不是身份验证，不能阻止脚本直接请求。Worker 目前按来源地址在每个 Cloudflare location 限制为每分钟 20 次；若公开推广或产生明显费用，应为外部 `/v1/chat/completions` 增加独立 Bearer token、账户级配额或 Cloudflare Access，Pages 则继续使用受限的 `/v1/translate`。
+当前 API 明确作为公开接口使用，所以 `ALLOWED_ORIGINS` 默认为 `*`。CORS 不是身份验证，不能阻止脚本直接请求。每日 30 次/IP 的 Durable Object 强一致额度可以限制单一来源，但无法阻止分布式 IP 消耗额度；若公开推广或产生明显费用，应继续为外部 `/v1/chat/completions` 增加独立 Bearer token 或 Cloudflare Access，Pages 则可增加 Turnstile。
 
 这是朋友之间的玩梗工具。请尊重对方感受和边界，不要把轻度可爱嘲讽变成骚扰或伤害。

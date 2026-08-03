@@ -1,7 +1,11 @@
-const API_VERSION = "1.1.0";
+import { DurableObject } from "cloudflare:workers";
+
+const API_VERSION = "1.2.0";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEFAULT_MODEL = "deepseek-v4-flash";
 const OPENAI_MODEL_ALIAS = "zako-zako-translator";
+const DAILY_REQUEST_LIMIT = 30;
+const QUOTA_STORAGE_GRACE_MS = 5 * 60 * 1_000;
 const SUPPORTED_MODELS = new Set(["deepseek-v4-flash", "deepseek-v4-pro"]);
 const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -105,6 +109,13 @@ type GenerationOptions = {
   temperature: number;
 };
 
+type DailyQuotaState = {
+  allowed: boolean;
+  limit: number;
+  remaining: number;
+  resetAt: number;
+};
+
 type CorsDecision =
   | { allowed: true; responseOrigin: string | null }
   | { allowed: false; responseOrigin: null };
@@ -112,6 +123,7 @@ type CorsDecision =
 class ApiError extends Error {
   readonly code: string;
   readonly param: string | null;
+  readonly responseHeaders: HeadersInit | undefined;
   readonly status: number;
 
   constructor(
@@ -119,12 +131,44 @@ class ApiError extends Error {
     code: string,
     message: string,
     param: string | null = null,
+    responseHeaders?: HeadersInit,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.param = param;
+    this.responseHeaders = responseHeaders;
+  }
+}
+
+export class DailyRateLimiter extends DurableObject<Env> {
+  async consume(resetAt: number): Promise<DailyQuotaState> {
+    const decision = await this.ctx.storage.transaction(async (transaction) => {
+      const current = (await transaction.get<number>("count")) ?? 0;
+      if (current >= DAILY_REQUEST_LIMIT) {
+        return { allowed: false, count: current };
+      }
+
+      const count = current + 1;
+      await transaction.put("count", count);
+      return { allowed: true, count };
+    });
+
+    if (decision.allowed && decision.count === 1) {
+      await this.ctx.storage.setAlarm(resetAt + QUOTA_STORAGE_GRACE_MS);
+    }
+
+    return {
+      allowed: decision.allowed,
+      limit: DAILY_REQUEST_LIMIT,
+      remaining: Math.max(0, DAILY_REQUEST_LIMIT - decision.count),
+      resetAt,
+    };
+  }
+
+  async alarm(): Promise<void> {
+    await this.ctx.storage.deleteAll();
   }
 }
 
@@ -164,7 +208,10 @@ function makeHeaders(
 
   if (corsOrigin !== null) {
     headers.set("Access-Control-Allow-Origin", corsOrigin);
-    headers.set("Access-Control-Expose-Headers", "X-Request-Id");
+    headers.set(
+      "Access-Control-Expose-Headers",
+      "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Request-Id",
+    );
     if (corsOrigin !== "*") {
       headers.append("Vary", "Origin");
     }
@@ -173,11 +220,23 @@ function makeHeaders(
   return headers;
 }
 
-function makeSseHeaders(corsOrigin: string | null, requestId: string): Headers {
-  const headers = makeHeaders(corsOrigin, requestId);
+function makeSseHeaders(
+  corsOrigin: string | null,
+  requestId: string,
+  extra?: HeadersInit,
+): Headers {
+  const headers = makeHeaders(corsOrigin, requestId, extra);
   headers.set("Cache-Control", "no-store, no-transform");
   headers.set("Content-Type", "text/event-stream; charset=utf-8");
   return headers;
+}
+
+function quotaHeaders(quota: DailyQuotaState): HeadersInit {
+  return {
+    "X-RateLimit-Limit": String(quota.limit),
+    "X-RateLimit-Remaining": String(quota.remaining),
+    "X-RateLimit-Reset": String(Math.floor(quota.resetAt / 1_000)),
+  };
 }
 
 function jsonResponse(
@@ -209,6 +268,7 @@ function errorResponse(
     error.status,
     corsOrigin,
     requestId,
+    error.responseHeaders,
   );
 }
 
@@ -236,6 +296,7 @@ function openAiErrorResponse(
     error.status,
     corsOrigin,
     requestId,
+    error.responseHeaders,
   );
 }
 
@@ -690,15 +751,67 @@ function chooseModel(configuredModel: string): string {
   return SUPPORTED_MODELS.has(configuredModel) ? configuredModel : DEFAULT_MODEL;
 }
 
-async function enforceRateLimit(request: Request, env: Env): Promise<void> {
-  const clientAddress = request.headers.get("CF-Connecting-IP") ?? "unknown-client";
-  const { success } = await env.TRANSLATE_RATE_LIMITER.limit({
-    key: `translate:${clientAddress}`,
-  });
+function getUtcQuotaWindow(now: number): {
+  day: string;
+  resetAt: number;
+} {
+  const date = new Date(now);
+  return {
+    day: date.toISOString().slice(0, 10),
+    resetAt: Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate() + 1,
+    ),
+  };
+}
 
-  if (!success) {
-    throw new ApiError(429, "RATE_LIMITED", "请求过于频繁，请稍后重试。");
+async function enforceRateLimit(
+  request: Request,
+  env: Env,
+  requestId: string,
+): Promise<DailyQuotaState> {
+  const clientAddress = request.headers.get("CF-Connecting-IP") ?? "unknown-client";
+  const now = Date.now();
+  const { day, resetAt } = getUtcQuotaWindow(now);
+
+  let quota: DailyQuotaState;
+  try {
+    const limiter = env.DAILY_RATE_LIMITER.getByName(
+      `translate:${day}:${clientAddress}`,
+    );
+    quota = await limiter.consume(resetAt);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "daily_rate_limiter_failed",
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    throw new ApiError(
+      503,
+      "RATE_LIMIT_UNAVAILABLE",
+      "调用额度服务暂时不可用，请稍后重试。",
+    );
   }
+
+  if (!quota.allowed) {
+    const headers = new Headers(quotaHeaders(quota));
+    headers.set(
+      "Retry-After",
+      String(Math.max(1, Math.ceil((quota.resetAt - now) / 1_000))),
+    );
+    throw new ApiError(
+      429,
+      "DAILY_RATE_LIMITED",
+      `该 IP 今日的 ${DAILY_REQUEST_LIMIT} 次调用额度已用完，请在 UTC 00:00 后重试。`,
+      null,
+      headers,
+    );
+  }
+
+  return quota;
 }
 
 async function callDeepSeek(
@@ -871,6 +984,7 @@ async function streamingResponse(
   call: DeepSeekCall,
   corsOrigin: string | null,
   requestId: string,
+  quota: DailyQuotaState,
 ): Promise<Response> {
   const contentType = call.response.headers.get("Content-Type") ?? "";
   if (
@@ -898,7 +1012,7 @@ async function streamingResponse(
 
   return new Response(call.response.body, {
     status: 200,
-    headers: makeSseHeaders(corsOrigin, requestId),
+    headers: makeSseHeaders(corsOrigin, requestId, quotaHeaders(quota)),
   });
 }
 
@@ -1054,7 +1168,7 @@ export default {
 
       if (url.pathname === "/v1/translate") {
         const parsed = parseTranslateRequest(body);
-        await enforceRateLimit(request, env);
+        const quota = await enforceRateLimit(request, env, requestId);
         const call = await callDeepSeek(
           parsed,
           env,
@@ -1068,7 +1182,7 @@ export default {
           request.signal,
         );
         if (parsed.stream) {
-          return await streamingResponse(call, corsOrigin, requestId);
+          return await streamingResponse(call, corsOrigin, requestId, quota);
         }
 
         const completion = await readDeepSeekCompletion(call);
@@ -1079,6 +1193,7 @@ export default {
           200,
           corsOrigin,
           requestId,
+          quotaHeaders(quota),
         );
       }
 
@@ -1086,7 +1201,7 @@ export default {
         body,
         chooseModel(env.DEEPSEEK_MODEL),
       );
-      await enforceRateLimit(request, env);
+      const quota = await enforceRateLimit(request, env, requestId);
       const call = await callDeepSeek(
         parsed.input,
         env,
@@ -1100,7 +1215,7 @@ export default {
         request.signal,
       );
       if (parsed.stream) {
-        return await streamingResponse(call, corsOrigin, requestId);
+        return await streamingResponse(call, corsOrigin, requestId, quota);
       }
 
       const completion = await readDeepSeekCompletion(call);
@@ -1111,6 +1226,7 @@ export default {
         200,
         corsOrigin,
         requestId,
+        quotaHeaders(quota),
       );
     } catch (error) {
       if (error instanceof ApiError) {
