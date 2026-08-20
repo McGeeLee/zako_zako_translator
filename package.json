@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:pages": "node scripts/build-pages.mjs",
-    "check": "npm run typecheck && npm test && npm run build:pages",
+    "check": "npm run typecheck && npm test && npm run build:pages && node scripts/check-pages.mjs",
     "deploy:worker": "wrangler deploy --minify",
     "dev:worker": "wrangler dev",
     "test": "vitest run",

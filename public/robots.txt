@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://zako.mcgeelee.com/sitemap.xml
