@@ -260,10 +260,12 @@ npm run types
 | Service name | `zako-zako-translator` |
 | Root directory | `/` |
 | Build command | `npm run check` |
-| Deploy command | `npx wrangler deploy --minify` |
+| Deploy command | `npm run deploy:worker` |
 | Production branch | `main` |
 
 推送到 `main` 后，网页端与 API 服务会分别触发构建。API 服务构建中的 `npm run check` 会运行类型检查、Vitest 和网页端构建。
+
+本地生产发布使用 `npm run deploy:worker`。命令要求工作树干净，将完整 Git 提交写入 Worker 版本标签和发布备注，然后核对 Cloudflare 中唯一承载 100% 流量的版本及 `GET /health`。健康检查不会调用 DeepSeek 或扣减配额。发布后日志记录提交 SHA、Cloudflare 版本 ID 与部署 ID；健康检查失败会使发布命令返回错误。打包演练可运行 `npm run deploy:worker -- --dry-run`。
 
 ## 配置每日调用额度
 
