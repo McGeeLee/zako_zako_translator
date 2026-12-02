@@ -6,7 +6,7 @@
   "scripts": {
     "build:pages": "node scripts/build-pages.mjs",
     "check": "npm run typecheck && npm test && npm run build:pages",
-    "deploy:worker": "wrangler deploy --minify",
+    "deploy:worker": "node scripts/deploy-worker.mjs",
     "dev:worker": "wrangler dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
