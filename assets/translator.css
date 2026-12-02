@@ -1,0 +1,42 @@
+:root { --ink:#221c2f; --muted:#756d80; --pink:#ff5e9a; --pink-soft:#fff0f6; --lilac:#7a65e8; --line:#eadfea; --paper:#fffafd; --shadow:0 20px 60px rgba(95,56,104,.12); }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); font-family:Inter,"PingFang SC","Microsoft YaHei",sans-serif; background:radial-gradient(circle at 20% 5%,#ffe6f1 0,transparent 26%),radial-gradient(circle at 95% 12%,#ebe4ff 0,transparent 28%),#fcf8fc; }
+.page { max-width:1120px; margin:0 auto; padding:42px 24px 56px; }
+header { display:flex; align-items:flex-start; justify-content:space-between; gap:24px; margin-bottom:34px; }
+.eyebrow { color:var(--pink); font-weight:700; letter-spacing:.12em; font-size:12px; text-transform:uppercase; }
+h1 { margin:8px 0 8px; font-size:clamp(30px,5vw,48px); letter-spacing:-.03em; }
+.sub { margin:0; color:var(--muted); line-height:1.7; max-width:620px; }
+.badge { background:#fff; border:1px solid var(--line); border-radius:999px; padding:10px 14px; color:var(--lilac); font-weight:600; white-space:nowrap; }
+.workspace { display:grid; grid-template-columns:1.05fr .95fr; gap:20px; }
+.panel { background:rgba(255,255,255,.86); border:1px solid rgba(234,223,234,.95); border-radius:24px; box-shadow:var(--shadow); padding:24px; }
+.panel-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+.panel h2 { margin:0; font-size:18px; }
+.hint { color:var(--muted); font-size:12px; }
+textarea { width:100%; min-height:220px; border:1px solid var(--line); border-radius:16px; padding:16px; resize:vertical; font:inherit; line-height:1.7; color:var(--ink); background:var(--paper); outline:none; transition:.2s; }
+textarea:focus, select:focus { border-color:var(--pink); box-shadow:0 0 0 4px rgba(255,94,154,.12); }
+.controls { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
+label { display:block; color:var(--muted); font-size:13px; margin-bottom:7px; }
+select { width:100%; border:1px solid var(--line); border-radius:12px; padding:11px 12px; background:#fff; color:var(--ink); font:inherit; outline:none; }
+.intensity-field { margin-top:15px; }
+.range-row { display:flex; align-items:center; gap:10px; }
+input[type=range] { accent-color:var(--pink); width:100%; }
+.level { color:var(--pink); font-weight:700; min-width:28px; }
+.actions { display:flex; gap:10px; margin-top:16px; }
+button { border:0; border-radius:12px; padding:12px 17px; font:600 14px inherit; cursor:pointer; transition:transform .15s,box-shadow .15s,background .15s; }
+button:hover { transform:translateY(-1px); }
+button:disabled { cursor:not-allowed; opacity:.62; transform:none; }
+.primary { color:#fff; background:linear-gradient(135deg,var(--pink),#ff8ab6); box-shadow:0 8px 18px rgba(255,94,154,.24); flex:1; }
+.secondary { color:var(--lilac); background:#f3efff; }
+.output { min-height:220px; padding:18px; border-radius:16px; background:linear-gradient(135deg,#fff4f9,#f7f3ff); border:1px solid #f1deea; line-height:1.85; font-size:16px; white-space:pre-wrap; }
+.output.empty { color:#a49aab; display:flex; align-items:center; justify-content:center; text-align:center; font-size:14px; }
+.output.error { color:#a23b63; background:#fff3f7; border-color:#ffc7dc; }
+.output mark { background:#ffd5e6; color:inherit; border-radius:4px; padding:0 3px; }
+.output-tools { display:flex; justify-content:space-between; align-items:center; margin-top:14px; }
+.copy { color:var(--pink); background:var(--pink-soft); }
+.toast { color:var(--muted); font-size:12px; min-height:18px; }
+.samples { margin-top:20px; }
+.sample-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.sample { text-align:left; border:1px solid var(--line); background:#fff; padding:14px; border-radius:14px; color:var(--ink); line-height:1.55; }
+.sample small { display:block; color:var(--pink); margin-bottom:6px; font-weight:700; }
+footer { text-align:center; color:#9b92a2; font-size:12px; margin-top:28px; }
+@media (max-width:760px) { .page{padding:28px 16px 40px} header{display:block}.badge{display:inline-block;margin-top:16px}.workspace{grid-template-columns:1fr}.sample-grid{grid-template-columns:1fr}.panel{padding:18px} }

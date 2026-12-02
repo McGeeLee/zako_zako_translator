@@ -17,7 +17,7 @@
                                                         └──▶ DeepSeek Chat Completions (SSE)
 ```
 
-- 网页端：纯静态 `index.html`，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
+- 网页端：静态页面及同源资源，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
 - API 服务：TypeScript 后端；固定内部提示词和上游地址，调用方不能覆盖系统提示词。
 - 模型：默认使用 `deepseek-v4-flash`，并关闭 thinking，避免短文本改写混入 reasoning 流。
 - Secret：`DEEPSEEK_API_KEY` 只保存在 Cloudflare 的加密 Secret 中。
@@ -226,7 +226,7 @@ cp .dev.vars.example .dev.vars
 npx wrangler dev
 ```
 
-前端默认调用生产 API。需要联调本地 API 时，将 `index.html` 顶部的 `api-url` 临时改为 `http://localhost:8787/v1/translate`，完成后不要提交本地地址。
+前端默认调用生产 API。联调本地 API 时，将 `index.html` 顶部的 `api-url` 临时改为 `http://localhost:8787/v1/translate`，重新构建并用本地静态服务器预览 `dist/`。联调结束后恢复线上地址。Pages 部署的 CSP 只允许两个线上 API 域名。
 
 验证全部代码：
 
