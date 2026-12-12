@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const worker = 'zako-zako-translator';
 const healthUrl = 'https://api.zako.mcgeelee.com/health';
 const wrangler = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
+const buildAssets = fileURLToPath(new URL('./build-pages.mjs', import.meta.url));
 const revision = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { encoding: 'utf8' }).trim();
 const args = process.argv.slice(2);
 const dryRun = args.length === 1 && args[0] === '--dry-run';
@@ -19,6 +20,7 @@ if (!dryRun && execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8'
 
 const deploymentArgs = ['deploy', '--minify', '--tag', revision, '--message', `Git commit ${revision}`];
 if (dryRun) deploymentArgs.push('--dry-run');
+execFileSync(process.execPath, [buildAssets], { stdio: 'inherit' });
 execFileSync(process.execPath, [wrangler, ...deploymentArgs], { stdio: 'inherit' });
 
 if (!dryRun) {
