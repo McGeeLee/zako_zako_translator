@@ -17,8 +17,18 @@
     "@cloudflare/workers-types": "^5.20260801.1",
     "@types/node": "^26.1.2",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.10",
+    "vite": "8.2.6",
+    "vitest": "4.1.12",
     "wrangler": "^4.118.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "sharp": "0.35.6",
+      "undici": "7.30.4"
+    },
+    "postcss": {
+      "source-map-js": "1.2.2"
+    }
   },
   "allowScripts": {
     "esbuild@0.28.1": true,
