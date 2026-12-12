@@ -17,7 +17,7 @@
                                                         └──▶ DeepSeek Chat Completions (SSE)
 ```
 
-- 网页端：静态页面及同源资源，通过浏览器 Fetch 逐块解析 OpenAI 风格 SSE。
+- 网页端由 Worker 提供静态资源。浏览器向当前域名的 `/v1/translate` 发出请求，并逐块解析 SSE。
 - API 服务：TypeScript 后端；固定内部提示词和上游地址，调用方不能覆盖系统提示词。
 - 模型：默认使用 `deepseek-v4-flash`，并关闭 thinking，避免短文本改写混入 reasoning 流。
 - Secret：`DEEPSEEK_API_KEY` 只保存在 Cloudflare 的加密 Secret 中。
@@ -74,7 +74,7 @@ POST /v1/translate
 }
 ```
 
-`stream=true` 返回 `text/event-stream`，正文位于 `choices[0].delta.content`，以 `data: [DONE]` 结束。Pages 使用的就是这个模式：
+`stream=true` 返回 `text/event-stream`，正文位于 `choices[0].delta.content`，以 `data: [DONE]` 结束。网页端使用这个模式。
 
 ```bash
 curl --no-buffer --request POST \
@@ -226,7 +226,11 @@ cp .dev.vars.example .dev.vars
 npx wrangler dev
 ```
 
-前端默认调用生产 API。联调本地 API 时，将 `index.html` 顶部的 `api-url` 临时改为 `http://localhost:8787/v1/translate`，重新构建并用本地静态服务器预览 `dist/`。联调结束后恢复线上地址。Pages 部署的 CSP 只允许两个线上 API 域名。
+模拟预览可在本地独立运行。它复用 API 的 SSE 和配额逻辑，使用固定响应及自己的 Durable Object，无需 DeepSeek Secret。
+
+```bash
+npx wrangler dev --config wrangler.preview.jsonc --local --env-file /dev/null
+```
 
 验证全部代码：
 
@@ -242,9 +246,9 @@ npm run types
 
 ## GitHub → Cloudflare 自动部署
 
-网页端和 API 服务都连接 GitHub 仓库 `McGeeLee/zako_zako_translator`，生产分支为 `main`。Cloudflare 直接拉取提交，不使用本地 Direct Upload。
+Cloudflare 从 GitHub 仓库 `McGeeLee/zako_zako_translator` 的 `main` 自动构建生产 Worker 和备用 Pages 站点。构建产物 `dist-worker` 使用同源 API，`dist` 保留 Pages 的外部 API 地址。
 
-### 网页端构建设置
+### 备用 Pages 构建设置
 
 | 设置 | 值 |
 | --- | --- |
@@ -253,7 +257,7 @@ npm run types
 | Build output directory | `dist` |
 | Production branch | `main` |
 
-### API 服务构建设置
+### Worker 构建设置
 
 | 设置 | 值 |
 | --- | --- |
@@ -263,7 +267,9 @@ npm run types
 | Deploy command | `npm run deploy:worker` |
 | Production branch | `main` |
 
-推送到 `main` 后，网页端与 API 服务会分别触发构建。API 服务构建中的 `npm run check` 会运行类型检查、Vitest 和网页端构建。
+推送到 `main` 后，Cloudflare 分别构建 Worker 和 Pages。`npm run check` 包含类型检查、网站构建、API 测试及独立模拟运行时测试。
+
+Cloudflare Zone 使用 Worker 路由 `zako.mcgeelee.com/*` 接管网站流量。需回切时，删除这一条路由即可让原 Pages 域名绑定重新接收流量。API 自定义域名、`workers.dev` 地址以及现有生产配额由原 Worker 继续处理。
 
 本地生产发布使用 `npm run deploy:worker`。命令要求工作树干净，将完整 Git 提交写入 Worker 版本标签和发布备注，然后核对 Cloudflare 中唯一承载 100% 流量的版本及 `GET /health`。健康检查不会调用 DeepSeek 或扣减配额。发布后日志记录提交 SHA、Cloudflare 版本 ID 与部署 ID；健康检查失败会使发布命令返回错误。打包演练可运行 `npm run deploy:worker -- --dry-run`。
 
