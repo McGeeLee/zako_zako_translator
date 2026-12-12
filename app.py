@@ -1,4 +1,6 @@
 import re
+from html import escape
+
 import streamlit as st
 
 st.set_page_config(page_title="雌小鬼转换器", page_icon="♡", layout="wide")
@@ -75,7 +77,7 @@ with left:
         st.session_state.result = convert(source, who, mode, power) or "先输入一句话嘛，笨蛋～"
 with right:
     st.markdown('<div class="panel-title">转换结果</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="result">{st.session_state.result}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="result">{escape(st.session_state.result)}</div>', unsafe_allow_html=True)
     if st.button("复制结果", use_container_width=True):
         st.code(st.session_state.result, language=None)
         st.caption("Streamlit 浏览器端请使用代码块右上角复制按钮。")
