@@ -1,4 +1,4 @@
-name: Verify Zako Worker and Pages
+name: Verify Zako
 
 on:
   pull_request:
@@ -28,3 +28,18 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run deploy:worker -- --dry-run
+  legacy:
+    name: Streamlit escaping and copy behavior
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - run: python -m pip --disable-pip-version-check install --only-binary=:all: -r requirements.txt
+      - run: python test/legacy_streamlit_smoke.py
